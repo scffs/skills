@@ -1,0 +1,121 @@
+---
+name: pre-pr-reality-check
+description: >-
+  Adversarial pre-PR and pre-QA audit checklist for catching bugs that mocked
+  unit tests and narrow module reviews miss: boundary/sibling-entrypoint blind
+  spots, DB type and event-loop hazards, estimate/reserve/guard/billing drift,
+  async UI hook state & cache leaks, and cross-PR schema sync traps. Use before
+  opening PRs or handing a branch to QA.
+---
+
+# Pre-PR Reality Check
+
+Mocked unit tests prove internal logic against your assumptions, not against the
+real system. Run this adversarial checklist before opening a PR or sending a
+branch to QA whenever a change touches API boundaries, billing/quotas, async
+caching, or multi-step workflows.
+
+## When to Trigger
+
+Apply this skill before committing or handing off to QA when:
+- Modifying cost/quota estimation, reservation, guards, retries, or billing.
+- Adding or changing HTTP/RPC query or body parameters that hit a database.
+- Building or patching frontend async data hooks, debounced fetches, or
+  module-level caches.
+- Splitting a backend + frontend feature across multiple PRs.
+- All your tests pass using mocks (`pricing=0`, fake DB sessions, stubbed flags)
+  and you have not yet tested against the real runtime.
+
+---
+
+## 1. Map Sibling Entrypoints & Adjacent Boundaries (No Tunnel Vision)
+
+Never audit only the file named in the bug report. Before designing a fix, trace
+one hop **upstream**, one hop **downstream**, and all **siblings**:
+
+- **Sibling entrypoints**: If you fix retry/billing/validation in `create`,
+  check `edit`, `add`, `regenerate`, and batch variants in the same service.
+  Extract one shared validated helper instead of patching only the first path.
+- **Active feature flags & outer wrappers**: Check which feature flags are
+  enabled in staging/prod (`*_ENABLED`, memory limits, middleware, outer agent
+  or gateway billing loops) and how they transform inputs *before* your module
+  runs.
+- **All input variants**: Check every union/enum variant of inputs your code
+  reads (e.g. referenced/linked attachments, non-text binaries, spreadsheets,
+  failed-parse records, empty lists), not just the single file type from the
+  repro steps.
+
+## 2. Reject Mock-Only Confidence (Test Real Boundaries Before QA)
+
+Unit tests with fake sessions and zeroed constants will never catch runtime
+boundaries. Verify these explicitly before handing off to QA:
+
+- **Database column types & bounds**: Every integer ID or numeric query param
+  that reaches SQL must enforce the column's actual range at the API boundary
+  (e.g. PostgreSQL `INTEGER` is signed `int32`: `1..2_147_483_647` -> HTTP 422,
+  never HTTP 500 `value out of int32 range`).
+- **Async event-loop & memory budget**: In async request handlers (especially
+  lightweight endpoints like `/estimate` or `/preview`), never load full raw
+  document blobs into memory or run synchronous CPU-heavy work (tokenizers,
+  parsers) on the event loop when lightweight DB metadata (`words_total`,
+  `size`, `status`) suffices.
+- **Optional capability fallbacks**: If a helper depends on a model-specific
+  resource (local tokenizer, pricing table, capability map), verify it falls
+  back gracefully for models that lack it instead of raising.
+- **At least one live localhost run**: Before sending to QA, run at least one
+  real end-to-end request against localhost with a real DB and real config to
+  compare predicted behavior (e.g. estimate range) against actual execution.
+
+## 3. Enforce Shared Invariants Across Estimate / Reserve / Guard / Charge
+
+Whenever a subsystem separates **estimate**, **reservation**, **runtime guard**,
+and **final billing**:
+
+- **Single definition of truth**: Reservation and runtime spend guards must
+  measure the same quantity (e.g. billable vs raw provider spend). If they
+  disagree, valid requests fail mid-flight or bypass caps.
+- **Monotonicity of multi-term formulas**: Adding user input (e.g. a longer
+  prompt alongside an attached file) must never *reduce* the estimated cost.
+  Never subtract one term from another term's budget if they convert at
+  different unit rates (e.g. heuristic chars/word vs real Cyrillic tokens/word).
+- **Clean persisted audit records**: Keep internal transient tracking IDs
+  (`call_id`, attempt handles) out of persisted JSONB/DB columns, and preserve
+  the underlying failure reason when recording a fallback instead of
+  overwriting it with a generic `'fallback'` label.
+
+## 4. Model Async UI Hooks as an Explicit State Table (No Reactive Patching)
+
+If you catch yourself patching a frontend hook twice for flicker or stale data,
+stop and write down the full state transition table:
+
+| Transition | Expected displayed value |
+|---|---|
+| Same identity scope (`modelId`, `mode`), params changed (file/prompt) | Retain last shown value (stale-while-revalidate) while fetching |
+| Identity scope changed (e.g. model switch Haiku -> Opus, images toggle) | Clear immediately (`null`/loading) — never show another model's price |
+| Warm cache hit on mount or key switch | Sync `lastShown` state/ref immediately so the next cache miss retains it |
+| Non-abort fetch error | Clear stale fallback so an outdated value never lingers after failure |
+| Account switch / logout / login | Scope any module-level LRU cache key by account/user ID (or clear on auth change) |
+
+Also validate and clamp all shared input bounds (`maxItems`, `maxLength`,
+`min..max`) in one shared helper so cache keys and API requests never diverge
+or emit 422s on valid UI inputs.
+
+## 5. Check Cross-PR Schema Sync Before Splitting BE & FE
+
+Before splitting a backend + frontend change into separate PRs targeting `main`:
+- Check whether CI runs a schema sync gate (e.g. `check_openapi_sync`,
+  GraphQL codegen check, protobuf drift check).
+- If CI enforces backend<->frontend schema parity, either stack the frontend PR
+  on the backend branch or hold the frontend schema update until the backend PR
+  merges—otherwise the frontend PR will fail backend lint until merged.
+
+## Pre-Handoff Checklist
+
+Before opening a PR or pinging QA, confirm:
+- [ ] All sibling entrypoints (`create` / `edit` / `add`) enforce the same invariant.
+- [ ] Upstream feature flags, outer wrappers, and all input variants were checked.
+- [ ] All SQL-bound numeric/ID params validate DB column bounds (`int32`, `ge=1`) and return `422`, not `500`.
+- [ ] Lightweight async endpoints avoid loading large blobs or running sync CPU work on the event loop.
+- [ ] Multi-term formulas are monotonic and guards match reservations in units.
+- [ ] Frontend async hooks handle warm-cache hit, scope switch, fetch error, and account-scoped caching.
+- [ ] At least one real (non-mocked) end-to-end request ran locally before QA handoff.
