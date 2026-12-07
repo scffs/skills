@@ -38,8 +38,8 @@ one hop **upstream**, one hop **downstream**, and all **siblings**:
   Extract one shared validated helper instead of patching only the first path.
 - **Active feature flags & outer wrappers**: Check which feature flags are
   enabled in staging/prod (`*_ENABLED`, memory limits, middleware, outer agent
-  or gateway billing loops) and how they transform inputs *before* your module
-  runs.
+  or gateway billing loops) and how they transform, re-send, or separately bill
+  inputs around your module.
 - **All input variants**: Check every union/enum variant of inputs your code
   reads (e.g. referenced/linked attachments, non-text binaries, spreadsheets,
   failed-parse records, empty lists), not just the single file type from the
@@ -50,10 +50,18 @@ one hop **upstream**, one hop **downstream**, and all **siblings**:
 Unit tests with fake sessions and zeroed constants will never catch runtime
 boundaries. Verify these explicitly before handing off to QA:
 
-- **Database column types & bounds**: Every integer ID or numeric query param
-  that reaches SQL must enforce the column's actual range at the API boundary
-  (e.g. PostgreSQL `INTEGER` is signed `int32`: `1..2_147_483_647` -> HTTP 422,
-  never HTTP 500 `value out of int32 range`).
+- **Database, domain & cross-layer bounds**: Every integer ID or numeric query
+  param that reaches SQL must enforce the column's actual range at the API
+  boundary (e.g. PostgreSQL `INTEGER` is signed `int32`: `1..2_147_483_647` ->
+  HTTP 422, never HTTP 500 `value out of int32 range`). Also enforce runtime
+  domain/model caps (clamp or reject user limits exceeding the active
+  model/plan maximum) and verify UI input limits (`maxLength`, `maxItems`) do
+  not exceed backend API schema bounds.
+- **Mutation-check mocks & assertions**: Never trust fake DB sessions or stubs
+  that ignore query predicates—assert compiled SQL/filters (especially
+  user/tenant ownership scoping) or test against a real/in-memory DB. Ask:
+  *"If I delete this `WHERE` clause or drop this argument, which test fails?"*
+  In caller tests, assert non-empty/non-default arguments are forwarded.
 - **Async event-loop & memory budget**: In async request handlers (especially
   lightweight endpoints like `/estimate` or `/preview`), never load full raw
   document blobs into memory or run synchronous CPU-heavy work (tokenizers,
@@ -78,10 +86,12 @@ and **final billing**:
   prompt alongside an attached file) must never *reduce* the estimated cost.
   Never subtract one term from another term's budget if they convert at
   different unit rates (e.g. heuristic chars/word vs real Cyrillic tokens/word).
-- **Clean persisted audit records**: Keep internal transient tracking IDs
-  (`call_id`, attempt handles) out of persisted JSONB/DB columns, and preserve
-  the underlying failure reason when recording a fallback instead of
-  overwriting it with a generic `'fallback'` label.
+- **Clean, validated persisted audit records**: Validate domain/JSONB models on
+  construction and deserialization (reject negative, NaN/infinite, or malformed
+  values). Keep internal transient tracking IDs (`call_id`, attempt handles)
+  out of persisted JSONB/DB columns, and preserve the underlying failure reason
+  when recording a fallback instead of overwriting it with a generic
+  `'fallback'` label.
 
 ## 4. Model Async UI Hooks as an Explicit State Table (No Reactive Patching)
 
@@ -114,8 +124,10 @@ Before splitting a backend + frontend change into separate PRs targeting `main`:
 Before opening a PR or pinging QA, confirm:
 - [ ] All sibling entrypoints (`create` / `edit` / `add`) enforce the same invariant.
 - [ ] Upstream feature flags, outer wrappers, and all input variants were checked.
-- [ ] All SQL-bound numeric/ID params validate DB column bounds (`int32`, `ge=1`) and return `422`, not `500`.
+- [ ] All SQL-bound numeric/ID params validate DB column bounds (`int32`, `ge=1`), domain/model caps, UI↔API input limits, and persisted-model validation (returning `422`, not `500`).
+- [ ] Mocked tests assert real query predicates (ownership/tenant filters) and non-default arguments (no mutation-blind stubs).
 - [ ] Lightweight async endpoints avoid loading large blobs or running sync CPU work on the event loop.
 - [ ] Multi-term formulas are monotonic and guards match reservations in units.
 - [ ] Frontend async hooks handle warm-cache hit, scope switch, fetch error, and account-scoped caching.
+- [ ] Cross-PR schema sync gates (OpenAPI/codegen) will not fail on split BE/FE PRs.
 - [ ] At least one real (non-mocked) end-to-end request ran locally before QA handoff.
