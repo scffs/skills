@@ -36,7 +36,14 @@ strictly gated.
 1. Confirm working tree is clean and commit targets a non-default feature branch.
 2. Fetch and rebase cleanly on the repo's base branch (stop and report if a
    non-trivial conflict appears).
-3. Push with full hooks passing; if a hook catches a real bug, fix it, amend or
+3. Run required linters, typecheckers, and tests from the **same working
+   directory and invocation form as CI** (e.g. `cd backend && ruff check .`
+   rather than passing `--config backend/pyproject.toml` from repo root) so
+   `first-party` import sorting, `src` paths, and `exclude` patterns match CI.
+4. If the branch adds or modifies a DB migration, run the linear-head /
+   migration check (`alembic heads` and any repo migration script) against the
+   freshly fetched base branch right before pushing.
+5. Push with full hooks passing; if a hook catches a real bug, fix it, amend or
    commit cleanly, and re-run the push.
-4. Create the Draft PR (`gh pr create --draft --base <base> --head <branch>`).
-5. Remove temporary worktrees and report the PR URL(s) concisely.
+6. Create the Draft PR (`gh pr create --draft --base <base> --head <branch>`).
+7. Remove temporary worktrees and report the PR URL(s) concisely.

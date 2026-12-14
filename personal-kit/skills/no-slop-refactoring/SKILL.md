@@ -171,6 +171,46 @@ type Props = {
 };
 ```
 
+---
+
+### 5. No Fake Sentinel Returns Across Disjoint Domain Branches
+
+Forcing a branch to return a dummy `0`, `""`, or `[]` for a concept that does not exist in its domain (or letting it fall through a no-op tail) just to unify an `if/else` hides domain invariants and misleads readers.
+
+**Rule**: Return `None` and exit early when a branch does not participate in the follow-up concept. Keep each domain branch honest about its types and outcomes.
+
+**Bad:**
+```python
+if org_id is not None:
+    used_credits = await record_org_invoice(...)  # orgs are invoiced directly, always returns 0
+else:
+    used_credits = await record_personal_usage(...)
+if used_credits > 0:
+    await deduct_credit_quota(used_credits)
+```
+
+**Good:**
+```python
+if org_id is not None:
+    await record_org_invoice(...)
+    return
+
+used_credits = await record_personal_usage(...)
+if used_credits > 0:
+    await deduct_credit_quota(used_credits)
+```
+
+---
+
+### 6. No Parallel Duplicate Methods, State Plumbing, or Test Boilerplate
+
+Refactors often leave behind "second-order slop" inside the diff itself: a new method duplicating an existing one, a transient tracker/flag threaded through inner helpers, or copy-pasted test scaffolding.
+
+**Rule**:
+- **Merge overlapping methods/validators**: When adding a richer method or micro-validator (`check_with_total`, `parse_positive_int`), check whether it overlaps an existing sibling in the same module or PR and fold them into one canonical implementation.
+- **Keep state handling at the caller**: Do not thread a mutable tracker argument (`accumulator`) or boolean flag tuple (`(data, was_transformed)`) through multiple helper layers when the caller can observe yielded values or reset state directly.
+- **Trim test ceremony without weakening invariants**: Delete 1:1 wrappers around test factories, extract repeated `try/finally` context-reset blocks, reuse existing test engines/connections, and use fixed deterministic dates instead of wall-clock `datetime.now()` rollover branches.
+
 ## Pre-Commit Self-Check
 
 Run this check on your `git diff` before committing any refactor:
@@ -188,5 +228,5 @@ Run this check on your `git diff` before committing any refactor:
 5. **No speculative compatibility**: Is every remaining alias, fallback, or
    deprecated parameter justified by a real external consumer or persisted
    contract—not a hypothetical or unmerged caller?
-6. **Clean verification**: Do all typechecks, linters, and tests pass without
-   disabling rules or adding suppressions?
+6. **No fake sentinel returns or duplicate paths**: Does every branch return only domain-meaningful values (early return instead of dummy `0`), with no parallel duplicate methods/validators or unnecessary state/flag plumbing?
+7. **Lean tests & clean verification**: Are test diffs free of 1:1 factory wrappers, copy-pasted setup boilerplate, and unnecessary `datetime.now()` branches, and do all typechecks, linters, and tests pass without disabling rules or adding suppressions?

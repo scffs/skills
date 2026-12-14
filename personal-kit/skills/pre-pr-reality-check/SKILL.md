@@ -19,10 +19,10 @@ caching, or multi-step workflows.
 
 Apply this skill before committing or handing off to QA when:
 - Modifying cost/quota estimation, reservation, guards, retries, or billing.
-- Adding or changing HTTP/RPC query or body parameters that hit a database.
+- Adding or changing HTTP/RPC query or body parameters, DB indexes/migrations, or row-lock ordering.
 - Building or patching frontend async data hooks, debounced fetches, or
   module-level caches.
-- Splitting a backend + frontend feature across multiple PRs.
+- Splitting a feature (BE + FE, or DB index + query) across multiple PRs.
 - All your tests pass using mocks (`pricing=0`, fake DB sessions, stubbed flags)
   and you have not yet tested against the real runtime.
 
@@ -33,9 +33,11 @@ Apply this skill before committing or handing off to QA when:
 Never audit only the file named in the bug report. Before designing a fix, trace
 one hop **upstream**, one hop **downstream**, and all **siblings**:
 
-- **Sibling entrypoints**: If you fix retry/billing/validation in `create`,
-  check `edit`, `add`, `regenerate`, and batch variants in the same service.
-  Extract one shared validated helper instead of patching only the first path.
+- **Sibling entrypoints & symmetric domain branches**: If you fix retry/billing/locking/validation in `create`,
+  check `edit`, `add`, `regenerate`, and batch variants in the same service, plus symmetric domain branches
+  (`B2B` vs `B2C`, `company` vs `personal`, `unary` vs `stream`).
+  Extract one shared validated helper instead of patching only the incident path.
+- **Row-lock & FK ordering**: When reordering an `INSERT` relative to `SELECT ... FOR UPDATE` on a parent table referenced by a foreign key, verify row-lock mode compatibility (`INSERT` takes `FOR KEY SHARE`, which conflicts with `FOR UPDATE` and deadlocks under concurrency, whereas `FOR NO KEY UPDATE` is compatible) with a real concurrent DB test.
 - **Active feature flags & outer wrappers**: Check which feature flags are
   enabled in staging/prod (`*_ENABLED`, memory limits, middleware, outer agent
   or gateway billing loops) and how they transform, re-send, or separately bill
@@ -57,11 +59,13 @@ boundaries. Verify these explicitly before handing off to QA:
   domain/model caps (clamp or reject user limits exceeding the active
   model/plan maximum) and verify UI input limits (`maxLength`, `maxItems`) do
   not exceed backend API schema bounds.
-- **Mutation-check mocks & assertions**: Never trust fake DB sessions or stubs
+- **Mutation-check mocks, SQL & DDL assertions**: Never trust fake DB sessions or stubs
   that ignore query predicates—assert compiled SQL/filters (especially
   user/tenant ownership scoping) or test against a real/in-memory DB. Ask:
   *"If I delete this `WHERE` clause or drop this argument, which test fails?"*
   In caller tests, assert non-empty/non-default arguments are forwarded.
+  For `EXPLAIN` / index tests, never hand-write a separate SQL copy of the production query—capture or compile the actual SQL emitted by the production function so the test fails if the predicate is missing in production code. For migration tests, render `upgrade()` and `downgrade()` into separate buffers and assert real reflected DDL (`pg_get_indexdef` / `inspect.get_indexes`), since `alembic.autogenerate.compare_metadata` ignores `postgresql_include` and `postgresql_where`.
+- **DB index reality & write cost**: For partial or covering indexes, run `EXPLAIN (ANALYZE, BUFFERS)` under both `force_custom_plan` and `force_generic_plan` (PostgreSQL generic prepared plans cannot match partial-index predicates written with bound parameters instead of SQL literals). Before indexing frequently updated columns (including via `INCLUDE` or partial predicates), check write amplification and loss of PostgreSQL HOT updates against the measured read win.
 - **Async event-loop & memory budget**: In async request handlers (especially
   lightweight endpoints like `/estimate` or `/preview`), never load full raw
   document blobs into memory or run synchronous CPU-heavy work (tokenizers,
@@ -110,10 +114,11 @@ Also validate and clamp all shared input bounds (`maxItems`, `maxLength`,
 `min..max`) in one shared helper so cache keys and API requests never diverge
 or emit 422s on valid UI inputs.
 
-## 5. Check Cross-PR Schema Sync Before Splitting BE & FE
+## 5. Verify Standalone Validity & Cross-PR Sync When Splitting PRs
 
-Before splitting a backend + frontend change into separate PRs targeting `main`:
-- Check whether CI runs a schema sync gate (e.g. `check_openapi_sync`,
+Before splitting a feature into separate PRs targeting `main` (not stacked):
+- **Each PR must be self-contained on `main`**: Verify the PR works and delivers its invariant against clean `main` alone—never ship a partial index or migration whose matching query predicate lives only in another unmerged PR, and do not rely solely on stacked benchmarks to prove an individual PR works.
+- **Cross-PR schema sync gates**: Check whether CI runs a schema sync gate (e.g. `check_openapi_sync`,
   GraphQL codegen check, protobuf drift check).
 - If CI enforces backend<->frontend schema parity, either stack the frontend PR
   on the backend branch or hold the frontend schema update until the backend PR
@@ -122,12 +127,13 @@ Before splitting a backend + frontend change into separate PRs targeting `main`:
 ## Pre-Handoff Checklist
 
 Before opening a PR or pinging QA, confirm:
-- [ ] All sibling entrypoints (`create` / `edit` / `add`) enforce the same invariant.
+- [ ] All sibling entrypoints (`create` / `edit` / `add`) and symmetric branches (`B2B`/`B2C`, `company`/`personal`, `unary`/`stream`) enforce the same invariant; FK + row-lock reordering is verified under real DB concurrency (`FOR NO KEY UPDATE` vs `FOR UPDATE`).
 - [ ] Upstream feature flags, outer wrappers, and all input variants were checked.
 - [ ] All SQL-bound numeric/ID params validate DB column bounds (`int32`, `ge=1`), domain/model caps, UI↔API input limits, and persisted-model validation (returning `422`, not `500`).
-- [ ] Mocked tests assert real query predicates (ownership/tenant filters) and non-default arguments (no mutation-blind stubs).
+- [ ] Mocked tests assert real query predicates (ownership/tenant filters) and non-default arguments (no mutation-blind stubs); `EXPLAIN` tests run on real production-emitted SQL under both custom and generic plans, and migration tests check `upgrade`/`downgrade` separately plus real reflected DDL.
+- [ ] New partial/covering indexes are actually matched by queries in the same PR (or already on `main`) and their write/HOT-update cost is justified.
 - [ ] Lightweight async endpoints avoid loading large blobs or running sync CPU work on the event loop.
 - [ ] Multi-term formulas are monotonic and guards match reservations in units.
 - [ ] Frontend async hooks handle warm-cache hit, scope switch, fetch error, and account-scoped caching.
-- [ ] Cross-PR schema sync gates (OpenAPI/codegen) will not fail on split BE/FE PRs.
+- [ ] Split PRs targeting `main` are standalone-valid on clean `main` and pass cross-PR schema sync gates (OpenAPI/codegen).
 - [ ] At least one real (non-mocked) end-to-end request ran locally before QA handoff.
