@@ -150,7 +150,9 @@ future callers, or unreleased internal refactors creates instant tech debt.
 **Rule**: Write the clean, direct implementation for the callers that actually
 exist today. Add compatibility layers only when a live external consumer or
 persisted data format requires a migration window—and document the removal
-condition when you do.
+condition when you do. Never leave "legacy format / kept for backwards
+compatibility" comments justifying speculative fallbacks for internal code that
+has no live legacy producer.
 
 **Bad:**
 ```ts
@@ -209,7 +211,7 @@ Refactors often leave behind "second-order slop" inside the diff itself: a new m
 **Rule**:
 - **Merge overlapping methods/validators**: When adding a richer method or micro-validator (`check_with_total`, `parse_positive_int`), check whether it overlaps an existing sibling in the same module or PR and fold them into one canonical implementation.
 - **Keep state handling at the caller**: Do not thread a mutable tracker argument (`accumulator`) or boolean flag tuple (`(data, was_transformed)`) through multiple helper layers when the caller can observe yielded values or reset state directly.
-- **Trim test ceremony without weakening invariants**: Delete 1:1 wrappers around test factories, extract repeated `try/finally` context-reset blocks, reuse existing test engines/connections, and use fixed deterministic dates instead of wall-clock `datetime.now()` rollover branches.
+- **Trim test ceremony and forbid test-only production plumbing**: Delete 1:1 wrappers around test factories, extract repeated `try/finally` context-reset blocks, reuse existing test engines/connections, and use fixed deterministic dates instead of wall-clock `datetime.now()` rollover branches. Do not keep extra production structures, monotonic tokens, unreachable guards, redundant single-item SQL branches, or unread event/payload fields that exist solely to satisfy synthetic test resets or unit test assertions.
 
 ## Pre-Commit Self-Check
 
@@ -225,8 +227,9 @@ Run this check on your `git diff` before committing any refactor:
 4. **General lint rules**: Does every new architecture/dependency rule express
    a general layer or module-boundary invariant rather than a hardcoded
    `A -> B` file pair?
-5. **No speculative compatibility**: Is every remaining alias, fallback, or
+5. **No speculative compatibility or legacy-excuse comments**: Is every remaining alias, fallback, or
    deprecated parameter justified by a real external consumer or persisted
-   contract—not a hypothetical or unmerged caller?
-6. **No fake sentinel returns or duplicate paths**: Does every branch return only domain-meaningful values (early return instead of dummy `0`), with no parallel duplicate methods/validators or unnecessary state/flag plumbing?
+   contract—not a hypothetical or unmerged caller—and free of speculative
+   "legacy / backwards compatibility" comments?
+6. **No fake sentinel returns, duplicate paths, or test-only prod plumbing**: Does every branch return only domain-meaningful values (early return instead of dummy `0`), with no parallel duplicate methods/validators, unnecessary state/flag plumbing, unreachable single-item branches, or unread payload fields kept only for tests?
 7. **Lean tests & clean verification**: Are test diffs free of 1:1 factory wrappers, copy-pasted setup boilerplate, and unnecessary `datetime.now()` branches, and do all typechecks, linters, and tests pass without disabling rules or adding suppressions?

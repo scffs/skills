@@ -42,6 +42,13 @@ one hop **upstream**, one hop **downstream**, and all **siblings**:
   enabled in staging/prod (`*_ENABLED`, memory limits, middleware, outer agent
   or gateway billing loops) and how they transform, re-send, or separately bill
   inputs around your module.
+- **Cross-identity & public-view boundaries**: When revoking sessions or tokens
+  across accounts that can be merged or linked, check every associated identity
+  (primary and legacy/service identifiers) across all sibling auth providers.
+  When restricting download or action links behind auth, check unauthenticated
+  or public share views too, and attach `Authorization` headers only after
+  validating the parsed URL's `origin` and path prefix—never a bare substring
+  match like `.includes('/api/')`.
 - **All input variants**: Check every union/enum variant of inputs your code
   reads (e.g. referenced/linked attachments, non-text binaries, spreadsheets,
   failed-parse records, empty lists), not just the single file type from the
@@ -64,7 +71,29 @@ boundaries. Verify these explicitly before handing off to QA:
   user/tenant ownership scoping) or test against a real/in-memory DB. Ask:
   *"If I delete this `WHERE` clause or drop this argument, which test fails?"*
   In caller tests, assert non-empty/non-default arguments are forwarded.
+  Audit test harnesses for silent stubs that disable real classifiers or limits
+  (e.g. mocking a detector to `False` across a whole suite or ignoring `max_size`
+  in a download mock), never place `assert` / `raise` inside callbacks whose
+  exceptions are caught by production `except Exception:` (record a flag and
+  assert after the call returns), and test browser event guards with real
+  trusted user-gesture flows rather than only synthetic `.click()`.
   For `EXPLAIN` / index tests, never hand-write a separate SQL copy of the production query—capture or compile the actual SQL emitted by the production function so the test fails if the predicate is missing in production code. For migration tests, render `upgrade()` and `downgrade()` into separate buffers and assert real reflected DDL (`pg_get_indexdef` / `inspect.get_indexes`), since `alembic.autogenerate.compare_metadata` ignores `postgresql_include` and `postgresql_where`.
+- **Aggregate budgets, threadpool isolation & bounded locks**: Limiting one
+  fetched item (e.g. max bytes per image) does not prevent request-level OOM or
+  CPU DoS. Enforce a concurrency-safe total byte and item budget per request
+  (reserving in-flight bytes before awaiting I/O to avoid TOCTOU RAM spikes, and
+  charging downloaded bytes even when validation rejects the payload).
+  Deduplicate repeated CPU-heavy parsing of the same URL/blob within a single
+  render or export. Keep lightweight header/metadata checks off small dedicated
+  decode/media threadpools so heavy work cannot starve them. Bound every `await`
+  inside a shared or cross-unmount lock with a realistic network timeout so a
+  stalled connection cannot wedge the lock indefinitely.
+- **Static CI & security-scanner hygiene**: Before pushing, check commit-subject
+  conventions, comment linters, cognitive complexity and boolean-expression
+  limits, repeated string literals, background `create_task` reference tracking
+  and `CancelledError` re-raising, and security-hotspot triggers (such as
+  clear-text `http://` string literals where scheme parsing like
+  `urlsplit(...).scheme` avoids the trigger).
 - **DB index reality & write cost**: For partial or covering indexes, run `EXPLAIN (ANALYZE, BUFFERS)` under both `force_custom_plan` and `force_generic_plan` (PostgreSQL generic prepared plans cannot match partial-index predicates written with bound parameters instead of SQL literals). Before indexing frequently updated columns (including via `INCLUDE` or partial predicates), check write amplification and loss of PostgreSQL HOT updates against the measured read win.
 - **Async event-loop & memory budget**: In async request handlers (especially
   lightweight endpoints like `/estimate` or `/preview`), never load full raw
@@ -114,6 +143,21 @@ Also validate and clamp all shared input bounds (`maxItems`, `maxLength`,
 `min..max`) in one shared helper so cache keys and API requests never diverge
 or emit 422s on valid UI inputs.
 
+Check these additional frontend runtime traps when touching storage, lazy
+components, or sandboxed DOM:
+- **Lazy/dynamic store registration**: When a reactive effect or store reaction
+  tracks a dynamically imported component's store, guard the initial
+  `undefined -> store` registration transition so late mounting never overwrites
+  a persisted draft or restored state with empty defaults.
+- **Restricted browser storage**: Wrap every Web Storage access—including
+  enumeration (`storage.length`, `storage.key(i)`)—in `try/catch` so logout or
+  cleanup routines never abort halfway in restricted/private contexts.
+- **DOM event & sandbox boundaries**: When intercepting links or forms in
+  sandboxed/user-content frames, preserve both `stopPropagation()` and
+  `preventDefault()` / inline `return false` semantics, walk the full
+  `composedPath()` across Shadow DOM boundaries, and capture native prototype
+  getters/methods before untrusted code runs so guest scripts cannot spoof them.
+
 ## 5. Verify Standalone Validity & Cross-PR Sync When Splitting PRs
 
 Before splitting a feature into separate PRs targeting `main` (not stacked):
@@ -127,13 +171,14 @@ Before splitting a feature into separate PRs targeting `main` (not stacked):
 ## Pre-Handoff Checklist
 
 Before opening a PR or pinging QA, confirm:
-- [ ] All sibling entrypoints (`create` / `edit` / `add`) and symmetric branches (`B2B`/`B2C`, `company`/`personal`, `unary`/`stream`) enforce the same invariant; FK + row-lock reordering is verified under real DB concurrency (`FOR NO KEY UPDATE` vs `FOR UPDATE`).
+- [ ] All sibling entrypoints (`create` / `edit` / `add`), symmetric branches (`B2B`/`B2C`, `company`/`personal`, `unary`/`stream`), merged-account identities, and public/unauthenticated views enforce the same invariant; FK + row-lock reordering is verified under real DB concurrency (`FOR NO KEY UPDATE` vs `FOR UPDATE`), and auth headers validate parsed URL `origin` + path prefix.
 - [ ] Upstream feature flags, outer wrappers, and all input variants were checked.
 - [ ] All SQL-bound numeric/ID params validate DB column bounds (`int32`, `ge=1`), domain/model caps, UI↔API input limits, and persisted-model validation (returning `422`, not `500`).
-- [ ] Mocked tests assert real query predicates (ownership/tenant filters) and non-default arguments (no mutation-blind stubs); `EXPLAIN` tests run on real production-emitted SQL under both custom and generic plans, and migration tests check `upgrade`/`downgrade` separately plus real reflected DDL.
+- [ ] Mocked tests assert real query predicates (ownership/tenant filters) and non-default arguments, do not stub out real classifiers/limits or place assertions inside caught `except Exception:` callbacks, and verify `EXPLAIN`/migration DDL against real emitted SQL.
+- [ ] Aggregate per-request byte/count budgets reserve in-flight bytes without TOCTOU races (charging rejected downloads too), repeated resource parsing is deduplicated per render, lightweight checks avoid small media threadpools, and shared/cross-unmount locks bound every `await` with realistic timeouts.
 - [ ] New partial/covering indexes are actually matched by queries in the same PR (or already on `main`) and their write/HOT-update cost is justified.
 - [ ] Lightweight async endpoints avoid loading large blobs or running sync CPU work on the event loop.
 - [ ] Multi-term formulas are monotonic and guards match reservations in units.
-- [ ] Frontend async hooks handle warm-cache hit, scope switch, fetch error, and account-scoped caching.
-- [ ] Split PRs targeting `main` are standalone-valid on clean `main` and pass cross-PR schema sync gates (OpenAPI/codegen).
+- [ ] Frontend async hooks and DOM guards handle warm-cache hits, scope switches, lazy store registration (`prev === undefined`), restricted storage, `stopPropagation()` vs `return false`, Shadow DOM `composedPath()`, and account-scoped caching.
+- [ ] Static CI gates (commit subjects, comment linters, complexity/hotspot/task-tracking rules) and cross-PR schema sync gates pass cleanly on standalone `main`.
 - [ ] At least one real (non-mocked) end-to-end request ran locally before QA handoff.
