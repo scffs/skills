@@ -1,86 +1,96 @@
 ---
 name: spec-review
 description: >-
-  Independent read-only audit of a plan, spec, or git diff against the live
-  session transcript using a fresh subagent with zero inherited confirmation
-  bias. Catches dropped hard constraints, silently optionalized requirements,
-  unrequested scope/infra creep, self-contradictions, and ambiguous wording
-  before coding or opening a PR.
+  Have a fresh read-only subagent compare a plan or git diff with what the user
+  actually asked for in the session log. Finds lost requirements, requirements
+  quietly made optional, and unrequested additions. Use after agreeing on a
+  non-trivial plan and before coding, or before opening a PR.
 ---
 
-# Spec Review (Fresh-Eyes Transcript Audit)
+# Spec Review
 
-The agent that wrote a plan or patch carries confirmation bias from its own
-reasoning. Before coding a non-trivial plan or pushing a PR, spawn a **fresh,
-read-only subagent** to compare the deliverable directly against the raw session
-transcript.
+The agent that wrote a plan or patch tends to miss its own omissions. Give the
+result and the raw session log to a subagent that hasn't seen the conversation,
+and have it compare the two.
 
-## When to Trigger
+There are two modes:
+- **Pre-code:** check the plan before editing files.
+- **Pre-PR:** check the diff and the drafted PR description before pushing.
 
-Use in one of two modes:
-- **Pre-code mode**: After aligning on a plan, spec, or technical approach and
-  before editing files.
-- **Pre-PR mode**: After implementation and before pushing, opening a PR, or
-  merging (auditing `git diff` plus any drafted PR title/description).
+Skip it for small edits where the request fits in one message.
 
-Skip for trivial one-line edits where there is no multi-turn spec.
+## 1. Find the session log
 
-## How to Run
+Pass the subagent the path to the log, not your summary of it.
 
-1. **Locate the active session transcript** (do not summarize it yourself—pass
-   the exact path so the subagent reads primary evidence):
-   - **Antigravity**: `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`
-     (tell the subagent to read `transcript_full.jsonl` only for specific lines
-     marked with `truncated_fields`).
-   - **Codex**: the active session `.jsonl` under `~/.codex/sessions/`.
-2. **Spawn a fresh read-only subagent** (never fork conversation history):
-   - Give it only:
-     - Mode (`pre-code` or `pre-PR`),
-     - Exact transcript file path,
-     - The plan/spec text (Pre-code) or the diff command/range such as
-       `git diff origin/<base>...HEAD` + uncommitted diff + PR description (Pre-PR).
-   - Instruct it to remain strictly **read-only** (no file edits, no commits).
+**Antigravity:** `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`.
+User messages have `type: "USER_INPUT"`. For lines marked with
+`truncated_fields`, read the same step in `transcript_full.jsonl`.
 
-## What the Subagent Must Hunt For
+**Codex:** a `.jsonl` file under `~/.codex/sessions/YYYY/MM/DD/`. The folder is
+the date the session started, which may be days ago. Don't take the newest file:
+it often belongs to a subagent. Instead:
+1. Search the folder for a distinctive phrase from the user's messages in this
+   conversation.
+2. Look at the first line of each match (`session_meta`). Drop files where
+   `payload.parent_thread_id` is set, and check that `payload.cwd` fits this
+   project.
 
-The subagent audits strictly for these five defect classes:
+User messages have `payload.type: "message"` and `payload.role: "user"`. Some of
+them are injected text, such as `AGENTS.md` or skill contents, not the user's
+own words.
 
-1. **Dropped hard constraints**: Explicit user requirements or prohibitions lost
-   across turns (e.g. "only use data already in DB", "без потери контекста",
-   "убрать подписи", exact time window, strict scope limits).
-2. **Optionalized requirements**: Mandatory behavior quietly downgraded to
-   optional, best-effort, behind a flag, or fallback.
-3. **Unrequested scope creep & infra**: Unapproved DB migrations, new tables or
-   columns, extra routes/endpoints, new Prometheus/log/telemetry hooks, new
-   connection pools, queues, or dependencies not asked for by the user.
-4. **Self-contradictions**: Plan or diff contradicting earlier agent claims,
-   settled user decisions, or verified codebase facts in the transcript.
-5. **Ambiguous wording / hidden branches**: Underspecified phrasing in a plan or
-   spec where an implementing agent could plausibly take the wrong branch.
+If you can't identify the log with confidence, tell the user and don't run the
+review on a guess.
 
-## Subagent Output Contract
+## 2. Start the subagent
 
-Require concise, evidence-backed findings only (zero praise, zero filler):
+Start it without the conversation history. Give it:
+- the mode and the log path, with the notes above on finding user messages;
+- the plan text, or for pre-PR the output of `git diff origin/<base>...HEAD`,
+  any uncommitted changes, and the PR description;
+- the two sections below;
+- an instruction not to edit files or commit.
+
+## What to check
+
+Logs can be several megabytes. Extract all user messages first and read them in
+order, then open other parts of the log only to check a specific point.
+
+A later decision by the user replaces an earlier one. Don't report a requirement
+the user has since changed or dropped. An agent's suggestion counts as agreed
+only if the user accepted it.
+
+Look for:
+1. **Lost requirement:** the user asked for or ruled out something, and the
+   result doesn't reflect it.
+2. **Made optional:** something required became best-effort, a fallback, or
+   hidden behind a flag.
+3. **Unrequested addition:** a migration, endpoint, metric, log, queue, or
+   dependency that nobody asked for and the task doesn't need.
+4. **Contradiction:** the result conflicts with a decision or a verified fact in
+   the log.
+5. **Ambiguity** (pre-code only): wording that could lead to two different
+   implementations.
+
+## What to return
 
 ```markdown
-- [BLOCKER | WARN] <defect-class>: <1-sentence summary>
-  - Transcript: <turn/quote of user constraint or verified fact>
-  - Deliverable: <plan section or file:line in diff>
-  - Impact: <what breaks or violates intent>
+- [BLOCKER | WARN] <type>: <one sentence>
+  - Log: <quote and its timestamp or step>
+  - Result: <plan section or file:line>
+  - Impact: <what goes wrong>
 ```
 
-If no real mismatches exist, return exactly:
-`PASS — no transcript mismatches found.`
+`BLOCKER` means the result breaks an explicit request or decision. `WARN` means
+it is probably unintended, but the log doesn't settle it.
 
-## Resolution Loop
+If nothing is wrong, return `PASS`.
 
-1. **Verify findings**: Main agent checks each reported issue against the actual
-   code/transcript and discards any false positives.
-2. **Fix settled violations directly**: If the finding is a clear violation of
-   an already-explicit user constraint (e.g. unrequested logging hook, dropped
-   filter), fix the plan or code immediately without re-asking.
-3. **Escalate only genuine ambiguities**: If a finding exposes an unresolved
-   trade-off or contradiction that requires a user decision, ask **only** the
-   blocking questions using `grilling-lite` format (max 3–4 questions).
-4. **Report concisely**: State what was caught and fixed (or that the audit
-   passed clean) before proceeding to implementation or PR push.
+## 3. Act on the findings
+
+1. Check each finding against the log and the code, and drop the wrong ones.
+2. If the user's request is clear, fix the plan or code without asking again.
+3. If it needs the user's decision, ask using the question format from
+   `grilling-lite`.
+4. Tell the user briefly what was found and fixed, or that nothing was.

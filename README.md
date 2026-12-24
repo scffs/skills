@@ -18,13 +18,13 @@ personal-kit/
 
 | Skill | Description |
 | --- | --- |
-| `grilling-lite` | Lightweight 1–2 round structured grilling (`grilling-v2` format) with upfront code research and explicit non-goals. |
+| `grilling-lite` | Agree on the approach before coding: read the code, ask one or two short rounds of questions, write down decisions and what is out of scope. |
 | `idiomatic-rust-backend` | Strip accidental complexity and boilerplate from Rust backend services and SQL repositories. |
 | `no-slop-refactoring` | Eliminate AI-generated refactoring slop (one-line compatibility shims, redundant wrappers, stale re-exports). |
-| `no-slop-writing` | Anti-slop editing and drafting for team messages, Notion updates, and reports. |
+| `no-slop-writing` | Draft or shorten team messages, Notion pages, reports, and PR descriptions without filler. |
 | `pre-pr-reality-check` | Adversarial pre-PR and pre-QA audit checklist for boundary blind spots, DB/event-loop hazards, and billing drift. |
 | `ship-pr` | Run the full safe shipping loop for verified feature branches (rebase, hooks, push, Draft PR). |
-| `spec-review` | Fresh-subagent check of session transcript against plan/spec or git diff to catch dropped constraints and scope drift. |
+| `spec-review` | Have a fresh subagent compare a plan or git diff with what the user asked for in the session log. |
 
 ## Registration
 
