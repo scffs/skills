@@ -40,6 +40,18 @@ User messages have `payload.type: "message"` and `payload.role: "user"`. Some of
 them are injected text, such as `AGENTS.md` or skill contents, not the user's
 own words.
 
+**OpenCode** (including T3 Code threads that run on it): export the session to a
+temporary file outside the repo:
+
+```sh
+opencode session export "$OPENCODE_SESSION_ID" > <temp-dir>/session.json
+```
+
+Run this yourself before starting the subagent, because its own
+`OPENCODE_SESSION_ID` points to a different session. User messages are the items
+in `messages` with `type: "user"`; their text is in `text`. Delete the file after
+the review, since it can contain secrets from command output.
+
 If you can't identify the log with confidence, tell the user and don't run the
 review on a guess.
 
